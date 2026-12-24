@@ -21,6 +21,7 @@ import com.example.data.repository.WeatherRepository
 import com.example.domain.model.GpsPermissionStatus
 import com.example.domain.model.SavedPlace
 import com.example.domain.model.UserPreferences
+import com.example.domain.model.WallpaperHourlyItem
 import com.example.domain.model.WallpaperSettings
 import com.example.domain.model.WallpaperSnapshot
 import com.example.domain.model.WeatherCategory
@@ -32,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.TimeZone
@@ -72,7 +74,7 @@ class SolisLiveWallpaperService : WallpaperService() {
     private var lastBgFetchMs = 0L
 
     private val frameIntervalMs = 33L
-    private val refreshIntervalMs = 30L * 60L * 1000L
+    private val refreshIntervalMs = 5L * 60L * 1000L
 
     private val displayTypeface: Typeface by lazy {
       ResourcesCompat.getFont(applicationContext, R.font.outfit) ?: Typeface.DEFAULT
@@ -96,13 +98,27 @@ class SolisLiveWallpaperService : WallpaperService() {
       strokeWidth = 2f
     }
     private val ridgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cardFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = 2f
+    }
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.5f }
+    private val miniIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+    }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val bodyTypeface: Typeface by lazy {
+      ResourcesCompat.getFont(applicationContext, R.font.inter) ?: Typeface.DEFAULT
+    }
     private val ridgeFarPath = Path()
     private val ridgeMidPath = Path()
     private val ridgeNearPath = Path()
     private val rayPath = Path()
     private val boltPath = Path()
     private val branchPath = Path()
+    private val iconBoltPath = Path()
 
     private val stars = Random(42).let { rng ->
       List(84) {
@@ -145,6 +161,7 @@ class SolisLiveWallpaperService : WallpaperService() {
       override fun run() {
         drawFrame()
         if (visible) {
+          maybeRefreshWeatherInBackground()
           handler.postDelayed(this, frameIntervalMs)
         }
       }
@@ -208,32 +225,50 @@ class SolisLiveWallpaperService : WallpaperService() {
 
     private fun maybeRefreshWeatherInBackground() {
       val now = System.currentTimeMillis()
-      val snapAge = snapshot?.let { now - it.updatedAtEpochMs } ?: Long.MAX_VALUE
-      if (now - lastBgFetchMs < 5 * 60_000L && snapAge < refreshIntervalMs) return
-      if (snapAge < refreshIntervalMs) return
+      val currentSnap = snapshot
+      val snapAge = currentSnap?.let { now - it.updatedAtEpochMs } ?: Long.MAX_VALUE
+      val missingForecast = currentSnap == null || currentSnap.hourlyPreview.isEmpty()
+      if (!missingForecast && snapAge < refreshIntervalMs) return
+      if (now - lastBgFetchMs < 60_000L && !missingForecast) return
+      if (now - lastBgFetchMs < 20_000L && missingForecast) return
 
       lastBgFetchMs = now
       serviceScope.launch {
-        val currentSnap = snapshot
-        val targetPlace: SavedPlace? = if (currentSnap?.isCurrentGps == true &&
-          gpsTracker.checkPermissionStatus() != GpsPermissionStatus.DENIED &&
-          gpsTracker.isLocationEnabled()
-        ) {
-          val tel = gpsTracker.getAccurateLocation(highAccuracy = false)
-          if (tel != null) {
-            SavedPlace("wallpaper_gps", tel.placeName, tel.regionName, tel.countryName, tel.latitude, tel.longitude, isCurrentGps = true)
-          } else {
-            SavedPlace("wallpaper_saved", currentSnap.placeName, latitude = currentSnap.latitude, longitude = currentSnap.longitude, isCurrentGps = true)
+        val targetPlace: SavedPlace? = when {
+          (currentSnap == null || currentSnap.isCurrentGps) &&
+            gpsTracker.checkPermissionStatus() != GpsPermissionStatus.DENIED &&
+            gpsTracker.isLocationEnabled() -> {
+            val tel = gpsTracker.getAccurateLocation(highAccuracy = false)
+            if (tel != null) {
+              SavedPlace("wallpaper_gps", tel.placeName, tel.regionName, tel.countryName, tel.latitude, tel.longitude, isCurrentGps = true)
+            } else if (currentSnap != null) {
+              SavedPlace("wallpaper_saved", currentSnap.placeName, latitude = currentSnap.latitude, longitude = currentSnap.longitude, isCurrentGps = currentSnap.isCurrentGps)
+            } else {
+              prefsStore.savedPlacesFlow.first().firstOrNull()
+            }
           }
-        } else if (currentSnap != null) {
-          SavedPlace("wallpaper_saved", currentSnap.placeName, latitude = currentSnap.latitude, longitude = currentSnap.longitude)
-        } else {
-          null
+          currentSnap != null -> {
+            SavedPlace("wallpaper_saved", currentSnap.placeName, latitude = currentSnap.latitude, longitude = currentSnap.longitude)
+          }
+          else -> {
+            prefsStore.savedPlacesFlow.first().firstOrNull()
+          }
         }
 
         val place = targetPlace ?: return@launch
         weatherRepo.fetchForecast(place).onSuccess { bundle ->
           val today = bundle.daily.firstOrNull()
+          val nowSec = System.currentTimeMillis() / 1000L
+          val startIdx = bundle.hourly.indexOfFirst { it.timeEpochSec >= nowSec - 1800L }.coerceAtLeast(0)
+          val upcoming = bundle.hourly.drop(startIdx).take(5).map { h ->
+            WallpaperHourlyItem(
+              timeEpochSec = h.timeEpochSec,
+              temperatureC = h.temperatureC,
+              weatherCode = h.condition.code,
+              precipProbability = h.precipProbability,
+              isDay = h.isDay,
+            )
+          }
           val updated = WallpaperSnapshot(
             placeName = place.name,
             latitude = bundle.latitude,
@@ -246,6 +281,13 @@ class SolisLiveWallpaperService : WallpaperService() {
             sunsetEpochSec = today?.sunsetEpochSec ?: (bundle.current.timeEpochSec + 18_000L),
             updatedAtEpochMs = System.currentTimeMillis(),
             isCurrentGps = place.isCurrentGps,
+            apparentTempC = bundle.current.apparentTempC,
+            tempMaxC = today?.tempMaxC,
+            tempMinC = today?.tempMinC,
+            humidityPercent = bundle.current.humidityPercent,
+            windSpeedKmh = bundle.current.windSpeedKmh,
+            precipProbability = upcoming.firstOrNull()?.precipProbability ?: today?.precipProbabilityMax,
+            hourlyPreview = upcoming,
           )
           snapshot = updated
           prefsStore.saveWallpaperSnapshot(updated)
@@ -593,25 +635,338 @@ class SolisLiveWallpaperService : WallpaperService() {
         drawRidge(canvas, ridgeNearPath, w, h, baseY = 0.865f, amp = 0.038f, shift = parallaxShift * 0.9f, seed = 3.7f, color = Color.argb(185, 5, 10, 22))
       }
 
-      // 9. Subtle Minimalist Telemetry Overlay
-      if (snap != null && (settings.showWeatherOverlay || settings.showPhaseLocation)) {
-        val baseY = h * 0.915f
-        if (settings.showWeatherOverlay) {
-          val tempStr = SolarEngine.formatTemp(snap.temperatureC, prefs.temperatureUnit)
-          val condStr = condition?.shortLabel ?: "Clear"
-          textPaint.typeface = displayTypeface
-          textPaint.textSize = w * 0.068f
-          textPaint.color = Color.argb(228, 248, 250, 252)
-          canvas.drawText("$tempStr  $condStr", w / 2f, baseY - w * 0.052f, textPaint)
+      // 9. Rich Frosted-Glass Live Forecast Card
+      if (settings.showWeatherOverlay || settings.showPhaseLocation) {
+        drawForecastCard(
+          canvas = canvas,
+          w = w,
+          h = h,
+          snap = snap,
+          phase = phase,
+          isDaylight = isDaylight,
+          daylightProgress = daylightProgress,
+          nightProgress = nightProgress,
+          sunrise = sunrise,
+          sunset = sunset,
+          utcOffset = utcOffset,
+          nowEpochSec = nowEpochSec,
+          condition = condition,
+          settings = settings,
+          prefs = prefs,
+        )
+      }
+    }
+
+    private fun drawForecastCard(
+      canvas: Canvas,
+      w: Float,
+      h: Float,
+      snap: WallpaperSnapshot?,
+      phase: SolarPhase,
+      isDaylight: Boolean,
+      daylightProgress: Float,
+      nightProgress: Float,
+      sunrise: Long,
+      sunset: Long,
+      utcOffset: Int,
+      nowEpochSec: Long,
+      condition: WmoCondition?,
+      settings: WallpaperSettings,
+      prefs: UserPreferences,
+    ) {
+      val padX = w * 0.055f
+      val cardLeft = padX
+      val cardRight = w - padX
+      val cardW = cardRight - cardLeft
+      val innerPad = w * 0.048f
+
+      val showHourly = settings.showHourlyStrip && snap != null && snap.hourlyPreview.isNotEmpty()
+      val showSolar = settings.showSolarBar
+      val showFull = settings.showWeatherOverlay && snap != null
+
+      // Compute card height dynamically so spacing is always balanced
+      val cardH = when {
+        showFull && showHourly && showSolar -> w * 0.62f
+        showFull && (showHourly || showSolar) -> w * 0.44f
+        showFull -> w * 0.28f
+        else -> w * 0.16f
+      }
+      val cardTop = (h - cardH) / 2f
+      val cardBottom = cardTop + cardH
+      val corner = w * 0.056f
+
+      // Translucent frosted glass background & hairline border
+      cardFillPaint.color = Color.argb(122, 8, 17, 36)
+      canvas.drawRoundRect(cardLeft, cardTop, cardRight, cardBottom, corner, corner, cardFillPaint)
+      cardBorderPaint.color = Color.argb(54, 255, 255, 255)
+      canvas.drawRoundRect(cardLeft, cardTop, cardRight, cardBottom, corner, corner, cardBorderPaint)
+
+      if (snap == null) {
+        // Live fallback before first weather fetch completes
+        val cy = (cardTop + cardBottom) / 2f
+        val clockStr = SolarEngine.formatClockTime(nowEpochSec, utcOffset, prefs.use24HourTime)
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.typeface = displayTypeface
+        textPaint.textSize = w * 0.058f
+        textPaint.color = Color.argb(235, 248, 250, 252)
+        canvas.drawText("$clockStr  •  ${phase.label}", w / 2f, cy - w * 0.008f, textPaint)
+        textPaint.typeface = monoTypeface
+        textPaint.textSize = w * 0.025f
+        textPaint.color = Color.argb(170, 203, 213, 225)
+        canvas.drawText("SYNCING LIVE FORECAST…", w / 2f, cy + w * 0.036f, textPaint)
+        return
+      }
+
+      // Compact place/phase-only mode
+      if (!showFull) {
+        val cy = (cardTop + cardBottom) / 2f
+        val clockStr = SolarEngine.formatClockTime(nowEpochSec, utcOffset, prefs.use24HourTime)
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.typeface = monoTypeface
+        textPaint.textSize = w * 0.030f
+        textPaint.color = Color.argb(235, 248, 250, 252)
+        canvas.drawText(
+          "${snap.placeName.uppercase(Locale.US)}  •  ${phase.label.uppercase(Locale.US)}  •  $clockStr",
+          w / 2f,
+          cy + w * 0.011f,
+          textPaint,
+        )
+        return
+      }
+
+      var cursorY = cardTop + innerPad
+
+      // Row 1: Big temperature & condition (left) + Location, Phase & live clock (right)
+      val tempStr = SolarEngine.formatTemp(snap.temperatureC, prefs.temperatureUnit)
+      val condLabel = condition?.label ?: "Clear"
+
+      textPaint.textAlign = Paint.Align.LEFT
+      textPaint.typeface = displayTypeface
+      textPaint.textSize = w * 0.118f
+      textPaint.color = Color.argb(248, 248, 250, 252)
+      canvas.drawText(tempStr, cardLeft + innerPad, cursorY + w * 0.095f, textPaint)
+      val tempTextW = textPaint.measureText(tempStr)
+
+      // Condition + H/L beside temperature
+      val metaX = cardLeft + innerPad + tempTextW + w * 0.028f
+      textPaint.typeface = bodyTypeface
+      textPaint.textSize = w * 0.036f
+      textPaint.color = Color.argb(240, 248, 250, 252)
+      canvas.drawText(condLabel, metaX, cursorY + w * 0.044f, textPaint)
+
+      val hiLoParts = buildList {
+        if (snap.tempMaxC != null && snap.tempMinC != null) {
+          add("H ${SolarEngine.formatTemp(snap.tempMaxC, prefs.temperatureUnit)}  L ${SolarEngine.formatTemp(snap.tempMinC, prefs.temperatureUnit)}")
         }
-        if (settings.showPhaseLocation) {
-          val subtitle = "${snap.placeName.uppercase(Locale.US)}  •  ${phase.label.uppercase(Locale.US)}"
+        snap.apparentTempC?.let {
+          add("Feels ${SolarEngine.formatTemp(it, prefs.temperatureUnit)}")
+        }
+      }.joinToString("  •  ")
+      if (hiLoParts.isNotEmpty()) {
+        textPaint.typeface = monoTypeface
+        textPaint.textSize = w * 0.023f
+        textPaint.color = Color.argb(185, 203, 213, 225)
+        canvas.drawText(hiLoParts, metaX, cursorY + w * 0.082f, textPaint)
+      }
+
+      // Right-aligned live place + phase + clock
+      if (settings.showPhaseLocation) {
+        textPaint.textAlign = Paint.Align.RIGHT
+        textPaint.typeface = bodyTypeface
+        textPaint.textSize = w * 0.033f
+        textPaint.color = Color.argb(242, 248, 250, 252)
+        val displayName = if (snap.placeName.length > 14) snap.placeName.take(13) + "…" else snap.placeName
+        canvas.drawText(displayName, cardRight - innerPad, cursorY + w * 0.042f, textPaint)
+
+        textPaint.typeface = monoTypeface
+        textPaint.textSize = w * 0.022f
+        textPaint.color = if (isDaylight) Color.rgb(255, 200, 87) else Color.rgb(125, 211, 252)
+        canvas.drawText(phase.label.uppercase(Locale.US), cardRight - innerPad, cursorY + w * 0.078f, textPaint)
+      }
+
+      cursorY += w * 0.128f
+
+      // Subtle atmospheric metrics row (Humidity, Wind, Rain)
+      val metricLine = buildList {
+        snap.humidityPercent?.let { add("HUM $it%") }
+        snap.windSpeedKmh?.let { add("WIND ${SolarEngine.formatWind(it, prefs.windUnit)}") }
+        snap.precipProbability?.let { add("RAIN $it%") }
+      }.joinToString("   •   ")
+      if (metricLine.isNotEmpty()) {
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.typeface = monoTypeface
+        textPaint.textSize = w * 0.024f
+        textPaint.color = Color.argb(190, 226, 232, 240)
+        canvas.drawText(metricLine, cardLeft + innerPad, cursorY + w * 0.016f, textPaint)
+        cursorY += w * 0.046f
+      }
+
+      // Daylight / Nighttime progress bar
+      if (showSolar) {
+        dividerPaint.color = Color.argb(38, 255, 255, 255)
+        canvas.drawLine(cardLeft + innerPad, cursorY, cardRight - innerPad, cursorY, dividerPaint)
+        cursorY += w * 0.032f
+
+        val srText = "↑ ${SolarEngine.formatClockTime(sunrise, utcOffset, prefs.use24HourTime)}"
+        val ssText = "↓ ${SolarEngine.formatClockTime(sunset, utcOffset, prefs.use24HourTime)}"
+        textPaint.typeface = monoTypeface
+        textPaint.textSize = w * 0.024f
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.color = Color.rgb(255, 190, 92)
+        canvas.drawText(srText, cardLeft + innerPad, cursorY + w * 0.014f, textPaint)
+
+        textPaint.textAlign = Paint.Align.RIGHT
+        textPaint.color = Color.rgb(167, 139, 250)
+        canvas.drawText(ssText, cardRight - innerPad, cursorY + w * 0.014f, textPaint)
+
+        val barLeft = cardLeft + innerPad + w * 0.165f
+        val barRight = cardRight - innerPad - w * 0.165f
+        val barY = cursorY + w * 0.006f
+        val barH = w * 0.012f
+        val prog = (if (isDaylight) daylightProgress else nightProgress).coerceIn(0f, 1f)
+
+        // Track
+        bodyPaint.color = Color.argb(65, 255, 255, 255)
+        canvas.drawRoundRect(barLeft, barY - barH / 2f, barRight, barY + barH / 2f, barH / 2f, barH / 2f, bodyPaint)
+        // Filled progress
+        val fillRight = barLeft + (barRight - barLeft) * prog
+        bgPaint.shader = LinearGradient(
+          barLeft, barY, barRight, barY,
+          if (isDaylight) intArrayOf(Color.rgb(255, 155, 66), Color.rgb(255, 200, 87))
+          else intArrayOf(Color.rgb(167, 139, 250), Color.rgb(125, 211, 252)),
+          null,
+          Shader.TileMode.CLAMP,
+        )
+        canvas.drawRoundRect(barLeft, barY - barH / 2f, fillRight.coerceAtLeast(barLeft + barH), barY + barH / 2f, barH / 2f, barH / 2f, bgPaint)
+        // Glowing indicator dot
+        bodyPaint.color = if (isDaylight) Color.rgb(255, 224, 130) else Color.rgb(226, 232, 240)
+        canvas.drawCircle(fillRight, barY, w * 0.013f, bodyPaint)
+
+        cursorY += w * 0.056f
+      }
+
+      // 5-Hour Mini Forecast Strip
+      if (showHourly) {
+        dividerPaint.color = Color.argb(38, 255, 255, 255)
+        canvas.drawLine(cardLeft + innerPad, cursorY, cardRight - innerPad, cursorY, dividerPaint)
+        cursorY += w * 0.036f
+
+        val items = snap.hourlyPreview.take(5)
+        val slotW = (cardW - innerPad * 2f) / items.size.coerceAtLeast(1)
+        items.forEachIndexed { idx, item ->
+          val cx = cardLeft + innerPad + slotW * (idx + 0.5f)
+          val itemCond = WmoCondition.fromCode(item.weatherCode)
+
+          // Hour label
+          textPaint.textAlign = Paint.Align.CENTER
           textPaint.typeface = monoTypeface
-          textPaint.textSize = w * 0.027f
-          textPaint.color = Color.argb(176, 203, 213, 225)
-          canvas.drawText(subtitle, w / 2f, baseY, textPaint)
+          textPaint.textSize = w * 0.023f
+          textPaint.color = if (idx == 0) Color.rgb(255, 200, 87) else Color.argb(180, 203, 213, 225)
+          val hrLabel = if (idx == 0) "NOW" else SolarEngine.formatHourLabel(item.timeEpochSec, utcOffset, prefs.use24HourTime)
+          canvas.drawText(hrLabel, cx, cursorY + w * 0.010f, textPaint)
+
+          // Vector mini weather icon
+          drawMiniWeatherIcon(canvas, itemCond.category, item.isDay, cx, cursorY + w * 0.068f, w * 0.024f)
+
+          // Hour temperature
+          textPaint.typeface = bodyTypeface
+          textPaint.textSize = w * 0.032f
+          textPaint.color = Color.argb(242, 248, 250, 252)
+          canvas.drawText(SolarEngine.formatTemp(item.temperatureC, prefs.temperatureUnit), cx, cursorY + w * 0.130f, textPaint)
+
+          // Rain % dot
+          textPaint.typeface = monoTypeface
+          textPaint.textSize = w * 0.020f
+          textPaint.color = if (item.precipProbability > 15) Color.rgb(96, 165, 250) else Color.argb(120, 148, 163, 184)
+          canvas.drawText(if (item.precipProbability > 5) "${item.precipProbability}%" else "—", cx, cursorY + w * 0.164f, textPaint)
         }
       }
+    }
+
+    private fun drawMiniWeatherIcon(
+      canvas: Canvas,
+      category: WeatherCategory,
+      isDay: Boolean,
+      cx: Float,
+      cy: Float,
+      r: Float,
+    ) {
+      when (category) {
+        WeatherCategory.CLEAR -> {
+          if (isDay) {
+            miniIconPaint.style = Paint.Style.FILL
+            miniIconPaint.color = Color.rgb(255, 200, 87)
+            canvas.drawCircle(cx, cy, r * 0.72f, miniIconPaint)
+            miniIconPaint.style = Paint.Style.STROKE
+            miniIconPaint.strokeWidth = 2.4f
+            for (i in 0 until 8) {
+              val a = i * (PI / 4.0)
+              canvas.drawLine(
+                cx + (cos(a) * r * 1.02f).toFloat(),
+                cy + (sin(a) * r * 1.02f).toFloat(),
+                cx + (cos(a) * r * 1.32f).toFloat(),
+                cy + (sin(a) * r * 1.32f).toFloat(),
+                miniIconPaint,
+              )
+            }
+          } else {
+            miniIconPaint.style = Paint.Style.FILL
+            miniIconPaint.color = Color.rgb(226, 232, 240)
+            canvas.drawCircle(cx, cy, r * 0.85f, miniIconPaint)
+            miniIconPaint.color = Color.rgb(12, 22, 42)
+            canvas.drawCircle(cx + r * 0.36f, cy - r * 0.24f, r * 0.70f, miniIconPaint)
+          }
+        }
+        WeatherCategory.PARTLY_CLOUDY -> {
+          if (isDay) {
+            miniIconPaint.style = Paint.Style.FILL
+            miniIconPaint.color = Color.rgb(255, 200, 87)
+            canvas.drawCircle(cx - r * 0.38f, cy - r * 0.30f, r * 0.56f, miniIconPaint)
+          }
+          drawCloudGlyph(canvas, cx + r * 0.1f, cy + r * 0.2f, r * 0.9f, Color.rgb(241, 245, 249))
+        }
+        WeatherCategory.CLOUDY, WeatherCategory.FOG -> {
+          drawCloudGlyph(canvas, cx, cy + r * 0.08f, r, Color.rgb(203, 213, 225))
+        }
+        WeatherCategory.DRIZZLE, WeatherCategory.RAIN, WeatherCategory.SHOWER -> {
+          drawCloudGlyph(canvas, cx, cy - r * 0.22f, r * 0.9f, Color.rgb(203, 213, 225))
+          miniIconPaint.style = Paint.Style.STROKE
+          miniIconPaint.strokeWidth = 2.6f
+          miniIconPaint.color = Color.rgb(96, 165, 250)
+          canvas.drawLine(cx - r * 0.4f, cy + r * 0.52f, cx - r * 0.58f, cy + r * 0.96f, miniIconPaint)
+          canvas.drawLine(cx + r * 0.08f, cy + r * 0.52f, cx - r * 0.10f, cy + r * 0.96f, miniIconPaint)
+          canvas.drawLine(cx + r * 0.52f, cy + r * 0.52f, cx + r * 0.34f, cy + r * 0.96f, miniIconPaint)
+        }
+        WeatherCategory.SNOW, WeatherCategory.FREEZING_RAIN -> {
+          drawCloudGlyph(canvas, cx, cy - r * 0.22f, r * 0.9f, Color.rgb(226, 232, 240))
+          miniIconPaint.style = Paint.Style.FILL
+          miniIconPaint.color = Color.rgb(125, 211, 252)
+          canvas.drawCircle(cx - r * 0.42f, cy + r * 0.72f, r * 0.16f, miniIconPaint)
+          canvas.drawCircle(cx, cy + r * 0.92f, r * 0.16f, miniIconPaint)
+          canvas.drawCircle(cx + r * 0.42f, cy + r * 0.72f, r * 0.16f, miniIconPaint)
+        }
+        WeatherCategory.THUNDERSTORM -> {
+          drawCloudGlyph(canvas, cx, cy - r * 0.26f, r * 0.92f, Color.rgb(148, 163, 184))
+          iconBoltPath.reset()
+          iconBoltPath.moveTo(cx + r * 0.1f, cy + r * 0.22f)
+          iconBoltPath.lineTo(cx - r * 0.28f, cy + r * 0.68f)
+          iconBoltPath.lineTo(cx + r * 0.04f, cy + r * 0.68f)
+          iconBoltPath.lineTo(cx - r * 0.16f, cy + r * 1.15f)
+          miniIconPaint.style = Paint.Style.STROKE
+          miniIconPaint.strokeWidth = 3.0f
+          miniIconPaint.color = Color.rgb(255, 200, 87)
+          canvas.drawPath(iconBoltPath, miniIconPaint)
+        }
+      }
+    }
+
+    private fun drawCloudGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+      miniIconPaint.style = Paint.Style.FILL
+      miniIconPaint.color = color
+      canvas.drawCircle(cx - r * 0.42f, cy + r * 0.16f, r * 0.42f, miniIconPaint)
+      canvas.drawCircle(cx, cy - r * 0.10f, r * 0.52f, miniIconPaint)
+      canvas.drawCircle(cx + r * 0.44f, cy + r * 0.18f, r * 0.38f, miniIconPaint)
+      canvas.drawRoundRect(cx - r * 0.80f, cy + r * 0.12f, cx + r * 0.78f, cy + r * 0.56f, r * 0.22f, r * 0.22f, miniIconPaint)
     }
 
     private fun drawRidge(

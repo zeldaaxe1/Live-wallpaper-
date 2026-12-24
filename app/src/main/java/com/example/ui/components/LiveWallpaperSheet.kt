@@ -184,7 +184,7 @@ fun LiveWallpaperSheet(
         border = BorderStroke(1.5.dp, GlassDarkBorder),
         modifier = Modifier
           .fillMaxWidth()
-          .height(210.dp)
+          .height(290.dp)
           .clip(RoundedCornerShape(22.dp)),
       ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -196,30 +196,140 @@ fun LiveWallpaperSheet(
             modifier = Modifier.fillMaxSize(),
           )
 
-          // Simulated subtle bottom horizon telemetry matching the WallpaperService
+          // Simulated Frosted-Glass Live Forecast Card matching SolisLiveWallpaperService
           if (settings.showWeatherOverlay || settings.showPhaseLocation) {
-            Column(
+            Surface(
+              shape = RoundedCornerShape(18.dp),
+              color = Color(0x7A081124),
+              border = BorderStroke(1.dp, Color(0x36FFFFFF)),
               modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp, start = 16.dp, end = 16.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
             ) {
-              if (settings.showWeatherOverlay && forecast != null) {
-                Text(
-                  text = "${SolarEngine.formatTemp(forecast.current.temperatureC, preferences.temperatureUnit)}  ${forecast.current.condition.shortLabel}",
-                  style = MaterialTheme.typography.headlineSmall,
-                  color = TextPrimary,
-                  textAlign = TextAlign.Center,
-                )
-              }
-              if (settings.showPhaseLocation) {
-                val place = (forecast?.place?.name ?: "Solis").uppercase(Locale.US)
-                Text(
-                  text = "$place  •  ${previewPhase.label.uppercase(Locale.US)}",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = TextSecondary,
-                  textAlign = TextAlign.Center,
-                )
+              Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                if (settings.showWeatherOverlay && forecast != null) {
+                  val today = forecast.daily.firstOrNull()
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Text(
+                        text = SolarEngine.formatTemp(forecast.current.temperatureC, preferences.temperatureUnit),
+                        style = MaterialTheme.typography.displayMedium,
+                        color = TextPrimary,
+                      )
+                      Spacer(Modifier.width(10.dp))
+                      Column {
+                        Text(
+                          text = forecast.current.condition.shortLabel,
+                          style = MaterialTheme.typography.titleSmall,
+                          color = TextPrimary,
+                        )
+                        if (today != null) {
+                          Text(
+                            text = "H ${SolarEngine.formatTemp(today.tempMaxC, preferences.temperatureUnit)}  L ${SolarEngine.formatTemp(today.tempMinC, preferences.temperatureUnit)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                          )
+                        }
+                      }
+                    }
+                    if (settings.showPhaseLocation) {
+                      Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                          text = forecast.place.name,
+                          style = MaterialTheme.typography.titleSmall,
+                          color = TextPrimary,
+                        )
+                        Text(
+                          text = previewPhase.label.uppercase(Locale.US),
+                          style = MaterialTheme.typography.labelSmall,
+                          color = if (previewPhase.isDaylight) SolarGold else HorizonCyan,
+                        )
+                      }
+                    }
+                  }
+
+                  val rainChance = forecast.hourly.firstOrNull()?.precipProbability ?: 0
+                  Text(
+                    text = "HUM ${forecast.current.humidityPercent}%   •   WIND ${SolarEngine.formatWind(forecast.current.windSpeedKmh, preferences.windUnit)}   •   RAIN $rainChance%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary,
+                  )
+                } else if (settings.showPhaseLocation) {
+                  val place = (forecast?.place?.name ?: "Solis").uppercase(Locale.US)
+                  Text(
+                    text = "$place  •  ${previewPhase.label.uppercase(Locale.US)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                }
+
+                if (settings.showSolarBar && forecast != null && solarStatus != null) {
+                  val sr = SolarEngine.formatClockTime(solarStatus.timeline.sunriseEpochSec, forecast.utcOffsetSeconds, preferences.use24HourTime)
+                  val ss = SolarEngine.formatClockTime(solarStatus.timeline.sunsetEpochSec, forecast.utcOffsetSeconds, preferences.use24HourTime)
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Text("↑ $sr", style = MaterialTheme.typography.labelSmall, color = SolarGold)
+                    Box(
+                      modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.22f)),
+                    ) {
+                      Box(
+                        modifier = Modifier
+                          .fillMaxWidth((if (previewPhase.isDaylight) previewDayProg else previewNightProg).coerceIn(0.06f, 1f))
+                          .height(4.dp)
+                          .background(if (previewPhase.isDaylight) SolarGold else HorizonCyan),
+                      )
+                    }
+                    Text("↓ $ss", style = MaterialTheme.typography.labelSmall, color = HorizonCyan)
+                  }
+                }
+
+                if (settings.showHourlyStrip && forecast != null) {
+                  val nowSec = System.currentTimeMillis() / 1000L
+                  val startIdx = forecast.hourly.indexOfFirst { it.timeEpochSec >= nowSec - 1800L }.coerceAtLeast(0)
+                  val upcoming = forecast.hourly.drop(startIdx).take(5)
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    upcoming.forEachIndexed { idx, h ->
+                      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                          text = if (idx == 0) "NOW" else SolarEngine.formatHourLabel(h.timeEpochSec, forecast.utcOffsetSeconds, preferences.use24HourTime),
+                          style = MaterialTheme.typography.labelSmall,
+                          color = if (idx == 0) SolarGold else TextTertiary,
+                        )
+                        Icon(
+                          imageVector = weatherIcon(h.condition.category, h.isDay),
+                          contentDescription = null,
+                          tint = weatherIconTint(h.condition.category, h.isDay),
+                          modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                          text = SolarEngine.formatTemp(h.temperatureC, preferences.temperatureUnit),
+                          style = MaterialTheme.typography.labelMedium,
+                          color = TextPrimary,
+                        )
+                      }
+                    }
+                  }
+                }
               }
             }
           }
@@ -309,10 +419,22 @@ fun LiveWallpaperSheet(
 
       // Toggles
       WallpaperToggleRow(
-        title = "Weather & Temperature",
-        subtitle = "Show subtle live temperature & condition near horizon",
+        title = "Live Forecast Card",
+        subtitle = "Show temperature, H/L, feels like, wind, humidity & rain",
         checked = settings.showWeatherOverlay,
         onCheckedChange = { checked -> onSettingsChange { it.copy(showWeatherOverlay = checked) } },
+      )
+      WallpaperToggleRow(
+        title = "5-Hour Forecast Strip",
+        subtitle = "Upcoming hourly icons, temperatures & rain probability",
+        checked = settings.showHourlyStrip,
+        onCheckedChange = { checked -> onSettingsChange { it.copy(showHourlyStrip = checked) } },
+      )
+      WallpaperToggleRow(
+        title = "Daylight & Sunset Bar",
+        subtitle = "Live sunrise/sunset bar with sun or moon progress",
+        checked = settings.showSolarBar,
+        onCheckedChange = { checked -> onSettingsChange { it.copy(showSolarBar = checked) } },
       )
       WallpaperToggleRow(
         title = "Location & Solar Phase",

@@ -95,6 +95,7 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
 
   init {
     startLiveClock()
+    startAutoWeatherRefresh()
     observePreferencesAndPlaces()
     bootstrapInitialState()
   }
@@ -109,6 +110,15 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
           state.copy(nowEpochSec = nowSec, activeSolarStatus = nextSolar)
         }
         delay(1_000L)
+      }
+    }
+  }
+
+  private fun startAutoWeatherRefresh() {
+    viewModelScope.launch {
+      while (true) {
+        delay(5L * 60L * 1000L)
+        refreshGpsAndForecast(setAsActive = false)
       }
     }
   }
@@ -530,6 +540,17 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
 
   private fun persistWallpaperSnapshot(place: SavedPlace, bundle: ForecastBundle) {
     val today = bundle.daily.firstOrNull()
+    val nowSec = System.currentTimeMillis() / 1000L
+    val startIdx = bundle.hourly.indexOfFirst { it.timeEpochSec >= nowSec - 1800L }.coerceAtLeast(0)
+    val upcoming = bundle.hourly.drop(startIdx).take(5).map { h ->
+      com.example.domain.model.WallpaperHourlyItem(
+        timeEpochSec = h.timeEpochSec,
+        temperatureC = h.temperatureC,
+        weatherCode = h.condition.code,
+        precipProbability = h.precipProbability,
+        isDay = h.isDay,
+      )
+    }
     val snap = WallpaperSnapshot(
       placeName = place.name,
       latitude = bundle.latitude,
@@ -542,6 +563,13 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
       sunsetEpochSec = today?.sunsetEpochSec ?: (bundle.current.timeEpochSec + 18_000L),
       updatedAtEpochMs = System.currentTimeMillis(),
       isCurrentGps = place.isCurrentGps,
+      apparentTempC = bundle.current.apparentTempC,
+      tempMaxC = today?.tempMaxC,
+      tempMinC = today?.tempMinC,
+      humidityPercent = bundle.current.humidityPercent,
+      windSpeedKmh = bundle.current.windSpeedKmh,
+      precipProbability = upcoming.firstOrNull()?.precipProbability ?: today?.precipProbabilityMax,
+      hourlyPreview = upcoming,
     )
     viewModelScope.launch {
       prefsStore.saveWallpaperSnapshot(snap)

@@ -34,6 +34,17 @@ data class WallpaperSettings(
   val showHorizonRidges: Boolean = true,
   val liveWeatherEffects: Boolean = true,
   val subtleParallax: Boolean = true,
+  val showHourlyStrip: Boolean = true,
+  val showSolarBar: Boolean = true,
+)
+
+@JsonClass(generateAdapter = true)
+data class WallpaperHourlyItem(
+  val timeEpochSec: Long,
+  val temperatureC: Double,
+  val weatherCode: Int,
+  val precipProbability: Int,
+  val isDay: Boolean,
 )
 
 @JsonClass(generateAdapter = true)
@@ -49,6 +60,13 @@ data class WallpaperSnapshot(
   val sunsetEpochSec: Long,
   val updatedAtEpochMs: Long,
   val isCurrentGps: Boolean = false,
+  val apparentTempC: Double? = null,
+  val tempMaxC: Double? = null,
+  val tempMinC: Double? = null,
+  val humidityPercent: Int? = null,
+  val windSpeedKmh: Double? = null,
+  val precipProbability: Int? = null,
+  val hourlyPreview: List<WallpaperHourlyItem> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)
