@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Solis</string>
+    <string name="wallpaper_description">Live sky wallpaper driven by real-time daylight, nighttime, moon phase, GPS location, and weather conditions.</string>
+</resources>

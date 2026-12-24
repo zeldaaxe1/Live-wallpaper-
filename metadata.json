@@ -1,0 +1,6 @@
+{
+  "name": "Solis",
+  "description": "Live weather forecast with real-time daylight and nighttime solar tracking and high-accuracy GPS telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
