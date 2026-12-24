@@ -82,6 +82,18 @@ private val WallpaperPresets = listOf(
   PreviewPreset("Night", SolarPhase.NIGHT, nightProg = 0.45f),
 )
 
+private data class WeatherPreviewOption(val label: String, val category: WeatherCategory?)
+
+private val WeatherPreviewOptions = listOf(
+  WeatherPreviewOption("Live", null),
+  WeatherPreviewOption("Sunny", WeatherCategory.CLEAR),
+  WeatherPreviewOption("Cloudy", WeatherCategory.PARTLY_CLOUDY),
+  WeatherPreviewOption("Rain", WeatherCategory.RAIN),
+  WeatherPreviewOption("Storm", WeatherCategory.THUNDERSTORM),
+  WeatherPreviewOption("Snow", WeatherCategory.SNOW),
+  WeatherPreviewOption("Fog", WeatherCategory.FOG),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveWallpaperSheet(
@@ -95,11 +107,12 @@ fun LiveWallpaperSheet(
   onDismiss: () -> Unit,
 ) {
   var selectedPreset by remember { mutableStateOf(WallpaperPresets.first()) }
+  var selectedWeather by remember { mutableStateOf(WeatherPreviewOptions.first()) }
 
   val previewPhase = selectedPreset.phase ?: solarStatus?.phase ?: SolarPhase.GOLDEN_HOUR_PM
   val previewDayProg = if (selectedPreset.phase != null) selectedPreset.dayProg else (solarStatus?.daylightProgress ?: 0.5f)
   val previewNightProg = if (selectedPreset.phase != null) selectedPreset.nightProg else (solarStatus?.nighttimeProgress ?: 0.5f)
-  val previewCategory = if (settings.liveWeatherEffects) {
+  val previewCategory = selectedWeather.category ?: if (settings.liveWeatherEffects) {
     forecast?.current?.condition?.category ?: WeatherCategory.CLEAR
   } else {
     WeatherCategory.CLEAR
@@ -241,6 +254,7 @@ fun LiveWallpaperSheet(
       }
 
       // Quick Phase Preview Chips
+      Text("TIME OF DAY PREVIEW", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(WallpaperPresets) { preset ->
           val active = selectedPreset == preset
@@ -259,6 +273,32 @@ fun LiveWallpaperSheet(
                 text = preset.label,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (active) SolarGold else TextSecondary,
+              )
+            }
+          }
+        }
+      }
+
+      // Quick Weather Animation Preview Chips
+      Text("WEATHER EFFECT PREVIEW", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(WeatherPreviewOptions) { option ->
+          val active = selectedWeather == option
+          Surface(
+            onClick = { selectedWeather = option },
+            shape = RoundedCornerShape(50),
+            color = if (active) HorizonCyan.copy(alpha = 0.24f) else Color(0x280A1426),
+            border = BorderStroke(1.dp, if (active) HorizonCyan else GlassDarkBorder),
+            modifier = Modifier.height(48.dp),
+          ) {
+            Box(
+              modifier = Modifier.padding(horizontal = 14.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = option.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (active) HorizonCyan else TextSecondary,
               )
             }
           }

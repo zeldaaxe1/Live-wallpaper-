@@ -42,7 +42,8 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 private data class WallpaperStar(val x: Float, val y: Float, val r: Float, val phase: Float)
-private data class WallpaperDrop(val x: Float, val yOff: Float, val speed: Float, val len: Float)
+private data class WallpaperDrop(val x: Float, val yOff: Float, val speed: Float, val len: Float, val isNear: Boolean)
+private data class WallpaperCloud(val baseX: Float, val y: Float, val scale: Float, val speed: Float, val puffs: Int)
 
 class SolisLiveWallpaperService : WallpaperService() {
 
@@ -58,8 +59,6 @@ class SolisLiveWallpaperService : WallpaperService() {
 
     private var visible = false
     private var xOffset = 0.5f
-    private var surfaceWidth = 0
-    private var surfaceHeight = 0
 
     @Volatile
     private var snapshot: WallpaperSnapshot? = null
@@ -72,10 +71,9 @@ class SolisLiveWallpaperService : WallpaperService() {
 
     private var lastBgFetchMs = 0L
 
-    private val frameIntervalMs = 33L // ~30fps for smooth motion + low battery draw
+    private val frameIntervalMs = 33L
     private val refreshIntervalMs = 30L * 60L * 1000L
 
-    // Fonts
     private val displayTypeface: Typeface by lazy {
       ResourcesCompat.getFont(applicationContext, R.font.outfit) ?: Typeface.DEFAULT
     }
@@ -83,21 +81,31 @@ class SolisLiveWallpaperService : WallpaperService() {
       ResourcesCompat.getFont(applicationContext, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
     }
 
-    // Reusable Paints
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val precipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val boltPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+    }
+    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = 2f
+    }
     private val ridgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val ridgeFarPath = Path()
     private val ridgeMidPath = Path()
     private val ridgeNearPath = Path()
+    private val rayPath = Path()
+    private val boltPath = Path()
+    private val branchPath = Path()
 
-    // Deterministic star, cloud, and precipitation seeds
     private val stars = Random(42).let { rng ->
-      List(78) {
+      List(84) {
         WallpaperStar(
           x = rng.nextFloat(),
           y = rng.nextFloat() * 0.62f,
@@ -108,14 +116,27 @@ class SolisLiveWallpaperService : WallpaperService() {
     }
 
     private val drops = Random(99).let { rng ->
-      List(46) {
+      List(64) { i ->
+        val near = i % 3 == 0
         WallpaperDrop(
           x = rng.nextFloat(),
           yOff = rng.nextFloat(),
-          speed = 0.65f + rng.nextFloat() * 0.65f,
-          len = 22f + rng.nextFloat() * 34f,
+          speed = if (near) 1.0f + rng.nextFloat() * 0.45f else 0.58f + rng.nextFloat() * 0.35f,
+          len = if (near) 32f + rng.nextFloat() * 28f else 18f + rng.nextFloat() * 18f,
+          isNear = near,
         )
       }
+    }
+
+    private val clouds = listOf(
+      WallpaperCloud(baseX = 0.08f, y = 0.14f, scale = 1.1f, speed = 0.012f, puffs = 4),
+      WallpaperCloud(baseX = 0.55f, y = 0.22f, scale = 0.88f, speed = 0.018f, puffs = 3),
+      WallpaperCloud(baseX = 0.82f, y = 0.11f, scale = 1.25f, speed = 0.009f, puffs = 4),
+      WallpaperCloud(baseX = 0.30f, y = 0.30f, scale = 0.96f, speed = 0.015f, puffs = 3),
+    )
+
+    private val ripples = Random(77).let { rng ->
+      List(10) { Triple(0.08f + rng.nextFloat() * 0.84f, 0.84f + rng.nextFloat() * 0.10f, rng.nextFloat()) }
     }
 
     private val startTimeMs = System.currentTimeMillis()
@@ -134,26 +155,18 @@ class SolisLiveWallpaperService : WallpaperService() {
       setOffsetNotificationsEnabled(true)
 
       serviceScope.launch {
-        prefsStore.wallpaperSnapshotFlow.collectLatest { snap ->
-          snapshot = snap
-        }
+        prefsStore.wallpaperSnapshotFlow.collectLatest { snap -> snapshot = snap }
       }
       serviceScope.launch {
-        prefsStore.wallpaperSettingsFlow.collectLatest { settings ->
-          wallpaperSettings = settings
-        }
+        prefsStore.wallpaperSettingsFlow.collectLatest { settings -> wallpaperSettings = settings }
       }
       serviceScope.launch {
-        prefsStore.preferencesFlow.collectLatest { prefs ->
-          userPrefs = prefs
-        }
+        prefsStore.preferencesFlow.collectLatest { prefs -> userPrefs = prefs }
       }
     }
 
     override fun onSurfaceChanged(holder: SurfaceHolder?, format: Int, width: Int, height: Int) {
       super.onSurfaceChanged(holder, format, width, height)
-      surfaceWidth = width
-      surfaceHeight = height
       if (visible) {
         handler.removeCallbacks(drawRunnable)
         handler.post(drawRunnable)
@@ -208,15 +221,7 @@ class SolisLiveWallpaperService : WallpaperService() {
         ) {
           val tel = gpsTracker.getAccurateLocation(highAccuracy = false)
           if (tel != null) {
-            SavedPlace(
-              id = "wallpaper_gps",
-              name = tel.placeName,
-              region = tel.regionName,
-              country = tel.countryName,
-              latitude = tel.latitude,
-              longitude = tel.longitude,
-              isCurrentGps = true,
-            )
+            SavedPlace("wallpaper_gps", tel.placeName, tel.regionName, tel.countryName, tel.latitude, tel.longitude, isCurrentGps = true)
           } else {
             SavedPlace("wallpaper_saved", currentSnap.placeName, latitude = currentSnap.latitude, longitude = currentSnap.longitude, isCurrentGps = true)
           }
@@ -262,7 +267,6 @@ class SolisLiveWallpaperService : WallpaperService() {
           renderScene(canvas)
         }
       } catch (_: Exception) {
-        // Ignore transient surface state errors
       } finally {
         if (canvas != null) {
           try {
@@ -279,12 +283,12 @@ class SolisLiveWallpaperService : WallpaperService() {
       if (w <= 0f || h <= 0f) return
 
       val elapsedSec = (System.currentTimeMillis() - startTimeMs) / 1000f
+      val eventClock = elapsedSec % 8f
       val nowEpochSec = System.currentTimeMillis() / 1000L
       val snap = snapshot
       val settings = wallpaperSettings
       val prefs = userPrefs
 
-      // Resolve solar state from snapshot or local clock fallback
       val utcOffset = snap?.utcOffsetSeconds ?: (TimeZone.getDefault().getOffset(nowEpochSec * 1000L) / 1000)
       val midnight = SolarEngine.localMidnightEpochSec(nowEpochSec, utcOffset)
       val sunrise = snap?.sunriseEpochSec?.let { alignToDay(it, midnight, utcOffset) } ?: (midnight + 6 * 3600L)
@@ -318,15 +322,17 @@ class SolisLiveWallpaperService : WallpaperService() {
 
       val condition = snap?.let { WmoCondition.fromCode(it.weatherCode) }
       val category = if (settings.liveWeatherEffects) condition?.category ?: WeatherCategory.CLEAR else WeatherCategory.CLEAR
+      val isThunder = category == WeatherCategory.THUNDERSTORM
       val isOvercast = category in setOf(
         WeatherCategory.CLOUDY, WeatherCategory.FOG, WeatherCategory.DRIZZLE,
         WeatherCategory.RAIN, WeatherCategory.FREEZING_RAIN, WeatherCategory.SHOWER, WeatherCategory.THUNDERSTORM,
       )
+      val isBrightDay = category == WeatherCategory.CLEAR || category == WeatherCategory.PARTLY_CLOUDY
 
       val parallaxShift = if (settings.subtleParallax) (xOffset - 0.5f) * w * 0.14f else 0f
 
       // 1. Living Atmospheric Gradient Sky
-      val (topC, midC, botC) = paletteFor(phase, isOvercast)
+      val (topC, midC, botC) = paletteFor(phase, isOvercast, isThunder)
       bgPaint.shader = LinearGradient(
         0f, 0f, 0f, h,
         intArrayOf(topC, midC, botC),
@@ -335,13 +341,13 @@ class SolisLiveWallpaperService : WallpaperService() {
       )
       canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-      // 2. Twinkling Starfield (Night & Twilight)
+      // 2. Twinkling Starfield + Shooting Star
       val starBase = when (phase) {
         SolarPhase.NIGHT -> 0.88f
         SolarPhase.NAUTICAL_DAWN, SolarPhase.NAUTICAL_DUSK -> 0.58f
         SolarPhase.BLUE_HOUR_PM, SolarPhase.CIVIL_DAWN -> 0.28f
         else -> 0f
-      } * if (category == WeatherCategory.CLEAR || category == WeatherCategory.PARTLY_CLOUDY) 1f else 0.24f
+      } * if (isBrightDay) 1f else 0.22f
 
       if (starBase > 0.02f) {
         val starParallax = parallaxShift * 0.28f
@@ -352,9 +358,22 @@ class SolisLiveWallpaperService : WallpaperService() {
           val sx = wrapX(s.x * w - starParallax, w)
           canvas.drawCircle(sx, s.y * h, s.r, starPaint)
         }
+
+        if (eventClock in 1.2f..2.1f && category == WeatherCategory.CLEAR) {
+          val t = (eventClock - 1.2f) / 0.9f
+          val hx = w * (0.16f + t * 0.65f)
+          val hy = h * (0.10f + t * 0.24f)
+          val tl = w * 0.16f
+          val a = (sin(t * PI).toFloat() * 200f).toInt().coerceIn(0, 255)
+          precipPaint.strokeWidth = 3.2f
+          precipPaint.color = Color.argb(a, 255, 255, 255)
+          canvas.drawLine(hx - tl, hy - tl * 0.36f, hx, hy, precipPaint)
+          starPaint.color = Color.argb(a, 255, 255, 255)
+          canvas.drawCircle(hx, hy, 4f, starPaint)
+        }
       }
 
-      // 3. Celestial Body: Sun (day) or astronomically shaded Moon (night)
+      // 3. Celestial Body: Rotating Sunbeams + Sun OR Moon with real phase
       val bodyParallax = parallaxShift * 0.5f
       if (isDaylight) {
         val sx = w * (0.14f + daylightProgress * 0.72f) - bodyParallax
@@ -365,8 +384,34 @@ class SolisLiveWallpaperService : WallpaperService() {
         } else {
           Color.rgb(255, 214, 102)
         }
-        val glowAlpha = if (isOvercast) 46 else 115
-        val glowR = w * 0.56f
+
+        if (isBrightDay) {
+          val rayAlpha = if (category == WeatherCategory.CLEAR) 38 else 22
+          val rayLen = w * 0.72f
+          val rotDeg = (elapsedSec * 9f) % 360f
+          canvas.save()
+          canvas.rotate(rotDeg, sx, sy)
+          glowPaint.shader = RadialGradient(
+            sx, sy, rayLen,
+            intArrayOf(Color.argb(rayAlpha, Color.red(sunColor), Color.green(sunColor), Color.blue(sunColor)), Color.TRANSPARENT),
+            null,
+            Shader.TileMode.CLAMP,
+          )
+          for (i in 0 until 10) {
+            val a = (i * 36.0) * PI / 180.0
+            val sp = 0.14
+            rayPath.reset()
+            rayPath.moveTo(sx, sy)
+            rayPath.lineTo(sx + (cos(a - sp) * rayLen).toFloat(), sy + (sin(a - sp) * rayLen).toFloat())
+            rayPath.lineTo(sx + (cos(a + sp) * rayLen).toFloat(), sy + (sin(a + sp) * rayLen).toFloat())
+            rayPath.close()
+            canvas.drawPath(rayPath, glowPaint)
+          }
+          canvas.restore()
+        }
+
+        val glowAlpha = if (isOvercast) 44 else 118
+        val glowR = w * 0.56f * (1f + 0.04f * sin(elapsedSec * 1.1f))
         glowPaint.shader = RadialGradient(
           sx, sy, glowR,
           intArrayOf(
@@ -380,9 +425,9 @@ class SolisLiveWallpaperService : WallpaperService() {
         canvas.drawCircle(sx, sy, glowR, glowPaint)
         if (!isOvercast) {
           bodyPaint.color = Color.argb(235, 255, 246, 206)
-          canvas.drawCircle(sx, sy, w * 0.055f, bodyPaint)
+          canvas.drawCircle(sx, sy, w * 0.056f, bodyPaint)
         }
-      } else {
+      } else if (!isThunder) {
         val mx = w * (0.18f + nightProgress * 0.64f) - bodyParallax
         val arc = sin(nightProgress * PI).toFloat()
         val my = h * (0.38f - arc * 0.16f)
@@ -395,7 +440,6 @@ class SolisLiveWallpaperService : WallpaperService() {
         )
         canvas.drawCircle(mx, my, glowR, glowPaint)
 
-        // Accurate real-time moon phase disc
         val moonInfo = SolarEngine.computeMoonPhase(nowEpochSec)
         val moonR = w * 0.048f
         bodyPaint.color = Color.rgb(26, 36, 58)
@@ -417,55 +461,139 @@ class SolisLiveWallpaperService : WallpaperService() {
         }
       }
 
-      // 4. Drifting Soft Atmospheric Clouds
+      // 4. Layered Volumetric Drifting Clouds
       if (category != WeatherCategory.CLEAR) {
-        val veilAlpha = if (category == WeatherCategory.PARTLY_CLOUDY) 28 else 46
-        val drift = (elapsedSec * 0.018f) % 1.4f
-        for (i in 0..3) {
-          val cx = (((drift + i * 0.36f) % 1.4f) - 0.2f) * w - parallaxShift * (0.4f + i * 0.1f)
-          val cy = h * (0.18f + (i % 3) * 0.11f)
-          val cr = w * (0.38f + (i % 2) * 0.14f)
-          glowPaint.shader = RadialGradient(
-            cx, cy, cr,
-            intArrayOf(Color.argb(veilAlpha, 241, 245, 249), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP,
-          )
-          canvas.drawCircle(cx, cy, cr, glowPaint)
+        val cloudColor = when {
+          isThunder -> Color.rgb(40, 53, 72)
+          !isDaylight -> Color.rgb(51, 65, 85)
+          category == WeatherCategory.PARTLY_CLOUDY -> Color.rgb(248, 250, 252)
+          else -> Color.rgb(148, 163, 184)
+        }
+        val cAlpha = when (category) {
+          WeatherCategory.PARTLY_CLOUDY -> 60
+          WeatherCategory.THUNDERSTORM -> 132
+          else -> 88
+        }
+        clouds.forEach { c ->
+          val cx = (((c.baseX + elapsedSec * c.speed) % 1.45f) - 0.22f) * w - parallaxShift * 0.45f
+          val cy = c.y * h
+          val baseR = w * 0.14f * c.scale
+          for (p in 0 until c.puffs) {
+            val ox = (p - (c.puffs - 1) / 2f) * baseR * 0.85f
+            val oy = -sin((p.toFloat() / (c.puffs - 1).coerceAtLeast(1)) * PI).toFloat() * baseR * 0.36f
+            val pr = baseR * (0.85f + (p % 2) * 0.22f)
+            glowPaint.shader = RadialGradient(
+              cx + ox, cy + oy, pr,
+              intArrayOf(
+                Color.argb(cAlpha, Color.red(cloudColor), Color.green(cloudColor), Color.blue(cloudColor)),
+                Color.TRANSPARENT,
+              ),
+              null,
+              Shader.TileMode.CLAMP,
+            )
+            canvas.drawCircle(cx + ox, cy + oy, pr, glowPaint)
+          }
         }
       }
 
-      // 5. Precipitation (Live Rain / Snow)
+      // 5. Drifting Fog Bands
+      if (category == WeatherCategory.FOG) {
+        for (i in 0..3) {
+          val bandY = h * (0.42f + i * 0.12f) + sin(elapsedSec * 0.5f + i * 1.4f) * 18f
+          val bandX = (((elapsedSec * (0.015f + i * 0.005f) + i * 0.3f) % 1.4f) - 0.2f) * w
+          val r = w * 0.65f
+          glowPaint.shader = RadialGradient(
+            bandX, bandY, r,
+            intArrayOf(Color.argb(52, 226, 232, 240), Color.TRANSPARENT),
+            null,
+            Shader.TileMode.CLAMP,
+          )
+          canvas.drawCircle(bandX, bandY, r, glowPaint)
+        }
+      }
+
+      // 6. Dual-depth Rain + Ripples OR Swaying Snow
       val isRain = category in setOf(
         WeatherCategory.DRIZZLE, WeatherCategory.RAIN, WeatherCategory.FREEZING_RAIN,
         WeatherCategory.SHOWER, WeatherCategory.THUNDERSTORM,
       )
       if (isRain) {
-        precipPaint.strokeWidth = 2.6f
-        precipPaint.color = Color.argb(72, 186, 230, 253)
-        drops.forEach { d ->
-          val prog = (d.yOff + elapsedSec * d.speed * 0.78f) % 1f
-          val x = d.x * w - prog * 36f
+        val activeCount = when (category) {
+          WeatherCategory.DRIZZLE -> 26
+          WeatherCategory.THUNDERSTORM -> drops.size
+          else -> 48
+        }
+        val slant = if (isThunder) 38f else 20f
+        for (i in 0 until activeCount) {
+          val d = drops[i]
+          val prog = (d.yOff + elapsedSec * d.speed * 0.72f) % 1f
+          val x = wrapX(d.x * w - prog * slant * 2.2f, w)
           val y = prog * h
-          canvas.drawLine(x, y, x - 9f, y + d.len, precipPaint)
+          precipPaint.strokeWidth = if (d.isNear) 3.4f else 1.8f
+          precipPaint.color = Color.argb(if (d.isNear) 112 else 58, 186, 230, 253)
+          canvas.drawLine(x, y, x - slant * 0.42f, y + d.len, precipPaint)
+        }
+
+        ripples.forEach { (rxFrac, ryFrac, phaseOff) ->
+          val p = (elapsedSec * 0.85f + phaseOff) % 1f
+          ripplePaint.color = Color.argb(((1f - p) * 60f).toInt(), 224, 242, 254)
+          canvas.drawCircle(rxFrac * w, ryFrac * h, 8f + p * 26f, ripplePaint)
         }
       } else if (category == WeatherCategory.SNOW) {
-        bodyPaint.color = Color.argb(120, 255, 255, 255)
         drops.forEach { d ->
-          val prog = (d.yOff + elapsedSec * d.speed * 0.18f) % 1f
-          val sway = sin(prog * 2 * PI + d.x * 12).toFloat() * 18f
-          canvas.drawCircle(d.x * w + sway, prog * h, 3f + (d.len % 4f), bodyPaint)
+          val prog = (d.yOff + elapsedSec * d.speed * 0.16f) % 1f
+          val sway = sin(prog * 2 * PI + d.x * 12).toFloat() * (if (d.isNear) 24f else 12f)
+          bodyPaint.color = Color.argb(if (d.isNear) 165 else 92, 255, 255, 255)
+          canvas.drawCircle(d.x * w + sway, prog * h, if (d.isNear) 5.5f else 2.8f, bodyPaint)
         }
       }
 
-      // 6. Layered Horizon Mountain Ridges
+      // 7. Thunderstorm Lightning Flash & Forked Bolt
+      if (isThunder) {
+        val flashA = when {
+          eventClock in 2.40f..2.52f -> 0.85f
+          eventClock in 2.58f..2.67f -> 0.55f
+          eventClock in 6.10f..6.20f -> 0.72f
+          else -> 0f
+        }
+        if (flashA > 0f) {
+          canvas.drawColor(Color.argb((flashA * 60f).toInt(), 224, 242, 254))
+          val startX = w * (if (eventClock < 4f) 0.64f else 0.28f)
+          boltPath.reset()
+          boltPath.moveTo(startX, h * 0.08f)
+          boltPath.lineTo(startX - w * 0.06f, h * 0.19f)
+          boltPath.lineTo(startX + w * 0.03f, h * 0.24f)
+          boltPath.lineTo(startX - w * 0.08f, h * 0.38f)
+          boltPath.lineTo(startX - w * 0.02f, h * 0.45f)
+          boltPath.lineTo(startX - w * 0.09f, h * 0.56f)
+
+          branchPath.reset()
+          branchPath.moveTo(startX + w * 0.03f, h * 0.24f)
+          branchPath.lineTo(startX + w * 0.11f, h * 0.34f)
+          branchPath.lineTo(startX + w * 0.09f, h * 0.42f)
+
+          boltPaint.strokeWidth = 14f
+          boltPaint.color = Color.argb((flashA * 140f).toInt(), 147, 197, 253)
+          canvas.drawPath(boltPath, boltPaint)
+          boltPaint.strokeWidth = 8f
+          canvas.drawPath(branchPath, boltPaint)
+
+          boltPaint.strokeWidth = 4.2f
+          boltPaint.color = Color.argb((flashA * 255f).toInt(), 255, 255, 255)
+          canvas.drawPath(boltPath, boltPaint)
+          boltPaint.strokeWidth = 2.4f
+          canvas.drawPath(branchPath, boltPaint)
+        }
+      }
+
+      // 8. Layered Horizon Mountain Ridges
       if (settings.showHorizonRidges) {
         drawRidge(canvas, ridgeFarPath, w, h, baseY = 0.74f, amp = 0.055f, shift = parallaxShift * 0.25f, seed = 0.2f, color = Color.argb(70, 9, 18, 38))
         drawRidge(canvas, ridgeMidPath, w, h, baseY = 0.80f, amp = 0.048f, shift = parallaxShift * 0.55f, seed = 1.9f, color = Color.argb(120, 7, 14, 30))
         drawRidge(canvas, ridgeNearPath, w, h, baseY = 0.865f, amp = 0.038f, shift = parallaxShift * 0.9f, seed = 3.7f, color = Color.argb(185, 5, 10, 22))
       }
 
-      // 7. Subtle Minimalist Telemetry Overlay (bottom horizon band, clear of launcher icons/clock)
+      // 9. Subtle Minimalist Telemetry Overlay
       if (snap != null && (settings.showWeatherOverlay || settings.showPhaseLocation)) {
         val baseY = h * 0.915f
         if (settings.showWeatherOverlay) {
@@ -525,7 +653,10 @@ class SolisLiveWallpaperService : WallpaperService() {
       return targetMidnight + offsetInDay
     }
 
-    private fun paletteFor(phase: SolarPhase, overcast: Boolean): Triple<Int, Int, Int> {
+    private fun paletteFor(phase: SolarPhase, overcast: Boolean, stormy: Boolean): Triple<Int, Int, Int> {
+      if (stormy) {
+        return Triple(Color.rgb(10, 16, 29), Color.rgb(26, 37, 56), Color.rgb(45, 60, 82))
+      }
       if (overcast && phase.isDaylight) {
         return Triple(Color.rgb(46, 61, 79), Color.rgb(77, 96, 115), Color.rgb(121, 140, 158))
       }
