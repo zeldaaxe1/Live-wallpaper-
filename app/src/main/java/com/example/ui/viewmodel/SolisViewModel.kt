@@ -86,7 +86,7 @@ data class SolisUiState(
 class SolisViewModel(application: Application) : AndroidViewModel(application) {
 
   private val gpsTracker = GpsLocationTracker(application)
-  private val weatherRepo = WeatherRepository()
+  private val weatherRepo = WeatherRepository(application)
   private val prefsStore = SolisPreferencesStore(application)
 
   private val _uiState = MutableStateFlow(SolisUiState())
@@ -331,7 +331,7 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
 
   private fun fetchGpsSummary(gpsPlace: SavedPlace) {
     viewModelScope.launch {
-      weatherRepo.fetchForecast(gpsPlace).onSuccess { bundle ->
+      weatherRepo.fetchForecast(gpsPlace, preferOpenWeather = false).onSuccess { bundle ->
         _uiState.update {
           it.copy(gpsSummary = PlaceWeatherSummary(place = gpsPlace, forecast = bundle, isLoading = false))
         }
@@ -442,7 +442,7 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
       coroutineScope {
         places.map { place ->
           async {
-            val result = weatherRepo.fetchForecast(place)
+            val result = weatherRepo.fetchForecast(place, preferOpenWeather = false)
             result.getOrNull()?.let { bundle ->
               _uiState.update { state ->
                 state.copy(

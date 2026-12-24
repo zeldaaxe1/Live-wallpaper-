@@ -245,7 +245,7 @@ fun DaylightScreen(
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = SolarGold, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("7-DAY DAYLIGHT TREND", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("${forecast.daily.size}-DAY DAYLIGHT TREND", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
           }
           if (forecast.daily.size >= 2) {
             val deltaMin = ((forecast.daily.last().daylightDurationSec - forecast.daily.first().daylightDurationSec) / 60.0).roundToInt()

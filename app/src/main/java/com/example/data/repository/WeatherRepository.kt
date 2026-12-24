@@ -1,9 +1,13 @@
 package com.example.data.repository
 
+import android.content.Context
+import com.example.BuildConfig
 import com.example.data.api.NetworkModule
 import com.example.data.api.OpenMeteoForecastApi
 import com.example.data.api.OpenMeteoGeocodingApi
 import com.example.data.api.OpenMeteoResponse
+import com.example.data.api.OpenWeatherApi
+import com.example.data.api.OpenWeatherMapper
 import com.example.domain.model.CurrentConditions
 import com.example.domain.model.DailyForecast
 import com.example.domain.model.ForecastBundle
@@ -11,22 +15,66 @@ import com.example.domain.model.HourlyForecast
 import com.example.domain.model.SavedPlace
 import com.example.domain.model.WmoCondition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import kotlin.math.ln
 
 class WeatherRepository(
+  @Suppress("UNUSED_PARAMETER") context: Context? = null,
   private val forecastApi: OpenMeteoForecastApi = NetworkModule.forecastApi,
   private val geocodingApi: OpenMeteoGeocodingApi = NetworkModule.geocodingApi,
+  private val openWeatherApi: OpenWeatherApi = NetworkModule.openWeatherApi,
 ) {
 
-  suspend fun fetchForecast(place: SavedPlace): Result<ForecastBundle> = withContext(Dispatchers.IO) {
+  suspend fun fetchForecast(
+    place: SavedPlace,
+    preferOpenWeather: Boolean = true,
+  ): Result<ForecastBundle> = withContext(Dispatchers.IO) {
+    val apiKey = activeOpenWeatherKey()
+    var fellBackFromOpenWeather = false
+
+    if (preferOpenWeather && apiKey != null) {
+      val owmResult = runCatching { fetchFromOpenWeather(place, apiKey) }
+      if (owmResult.isSuccess) {
+        return@withContext owmResult
+      }
+      fellBackFromOpenWeather = true
+    }
+
     runCatching {
       val response = forecastApi.getForecast(
         latitude = place.latitude,
         longitude = place.longitude,
       )
-      mapResponse(place, response)
+      val provider = if (fellBackFromOpenWeather) PROVIDER_OPEN_METEO_FALLBACK else PROVIDER_OPEN_METEO
+      mapOpenMeteoResponse(place, response, provider)
     }
+  }
+
+  private suspend fun fetchFromOpenWeather(
+    place: SavedPlace,
+    apiKey: String,
+  ): ForecastBundle = coroutineScope {
+    val currentDeferred = async {
+      openWeatherApi.getCurrentWeather(
+        lat = place.latitude,
+        lon = place.longitude,
+        apiKey = apiKey,
+      )
+    }
+    val forecastDeferred = async {
+      openWeatherApi.getForecast5Day(
+        lat = place.latitude,
+        lon = place.longitude,
+        apiKey = apiKey,
+      )
+    }
+
+    OpenWeatherMapper.mapToForecastBundle(
+      place = place,
+      current = currentDeferred.await(),
+      forecast = forecastDeferred.await(),
+    )
   }
 
   suspend fun searchPlaces(query: String): Result<List<SavedPlace>> = withContext(Dispatchers.IO) {
@@ -48,7 +96,11 @@ class WeatherRepository(
     }
   }
 
-  private fun mapResponse(place: SavedPlace, dto: OpenMeteoResponse): ForecastBundle {
+  private fun mapOpenMeteoResponse(
+    place: SavedPlace,
+    dto: OpenMeteoResponse,
+    providerName: String,
+  ): ForecastBundle {
     val cur = dto.current ?: error("Missing current weather payload")
     val hourlyDto = dto.hourly
     val dailyDto = dto.daily
@@ -124,19 +176,28 @@ class WeatherRepository(
         windSpeedKmh = cur.windSpeed10m,
         windDirectionDeg = cur.windDirection10m,
         windGustsKmh = cur.windGusts10m,
-        dewPointC = calculateDewPointC(cur.temperature2m, cur.relativeHumidity2m),
+        dewPointC = OpenWeatherMapper.calculateDewPointC(cur.temperature2m, cur.relativeHumidity2m),
       ),
       hourly = hourlyList,
       daily = dailyList,
       fetchedAtEpochMs = System.currentTimeMillis(),
+      providerName = providerName,
     )
   }
 
-  private fun calculateDewPointC(tempC: Double, humidityPercent: Int): Double {
-    val rh = humidityPercent.coerceIn(1, 100) / 100.0
-    val a = 17.27
-    val b = 237.7
-    val alpha = ((a * tempC) / (b + tempC)) + ln(rh)
-    return (b * alpha) / (a - alpha)
+  companion object {
+    const val PROVIDER_OPENWEATHER = "OpenWeatherMap"
+    const val PROVIDER_OPEN_METEO = "Open-Meteo"
+    const val PROVIDER_OPEN_METEO_FALLBACK = "Open-Meteo (fallback)"
+
+    fun activeOpenWeatherKey(): String? {
+      val key = BuildConfig.OPENWEATHER_API_KEY.trim()
+      if (key.isEmpty()) return null
+      if (key == "MY_OPENWEATHER_API_KEY") return null
+      if (key.startsWith("YOUR_")) return null
+      return key
+    }
+
+    fun isOpenWeatherConfigured(): Boolean = activeOpenWeatherKey() != null
   }
 }

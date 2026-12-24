@@ -360,6 +360,44 @@ fun ForecastScreen(
           onClick = onOpenGpsSheet,
         )
       }
+
+      // Active Weather Provider Badge
+      item {
+        val isOwm = forecast.providerName.equals("OpenWeatherMap", ignoreCase = true)
+        val badgeColor = if (isOwm) SolarAmber else HorizonCyan
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+          horizontalArrangement = Arrangement.Center,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Surface(
+            shape = RoundedCornerShape(50),
+            color = badgeColor.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.4f)),
+            modifier = Modifier.testTag("forecast_provider_badge"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(6.dp)
+                  .clip(CircleShape)
+                  .background(badgeColor),
+              )
+              Spacer(Modifier.width(7.dp))
+              Text(
+                text = "Forecast via ${forecast.providerName} • Search via Open-Meteo",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -630,7 +668,7 @@ private fun DailyForecastCard(
 
   GlassCard(modifier = Modifier.fillMaxWidth()) {
     Text(
-      text = "7-DAY FORECAST",
+      text = "${daily.size}-DAY FORECAST",
       style = MaterialTheme.typography.labelSmall,
       color = TextSecondary,
       modifier = Modifier.padding(bottom = 10.dp),

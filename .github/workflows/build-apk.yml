@@ -67,25 +67,36 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Configure optional OpenWeatherMap API key
+        env:
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+        run: |
+          if [ -n "$OPENWEATHER_API_KEY" ]; then
+            printf 'OPENWEATHER_API_KEY=%s\n' "$OPENWEATHER_API_KEY" > .env
+            echo "Injected OPENWEATHER_API_KEY from repository secret."
+          else
+            echo "OPENWEATHER_API_KEY secret not set; app will build with Open-Meteo fallback."
+          fi
+
       - name: Build Testing APK
         run: gradle :app:assembleDebug --no-daemon
 
       - name: Rename APK for testers
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Solis-v1.3-testing.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Solis-v1.4-testing.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Solis-testing-apk
-          path: app/build/outputs/apk/debug/Solis-v1.3-testing.apk
+          path: app/build/outputs/apk/debug/Solis-v1.4-testing.apk
           if-no-files-found: error
 
       - name: Publish GitHub Pre-Release for testers
         if: github.event_name == 'push' || inputs.publish_release == true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.3-test.{0}', github.run_number) }}
-          name: Solis v1.3 (Testing Build #${{ github.run_number }})
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.4-test.{0}', github.run_number) }}
+          name: Solis v1.4 (Testing Build #${{ github.run_number }})
           prerelease: true
           generate_release_notes: true
-          files: app/build/outputs/apk/debug/Solis-v1.3-testing.apk
+          files: app/build/outputs/apk/debug/Solis-v1.4-testing.apk

@@ -59,7 +59,7 @@ class SolisLiveWallpaperService : WallpaperService() {
     private val handler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefsStore by lazy { SolisPreferencesStore(applicationContext) }
-    private val weatherRepo by lazy { WeatherRepository() }
+    private val weatherRepo by lazy { WeatherRepository(applicationContext) }
     private val gpsTracker by lazy { GpsLocationTracker(applicationContext) }
 
     private var visible = false

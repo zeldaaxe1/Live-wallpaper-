@@ -325,6 +325,7 @@ fun SolisApp(viewModel: SolisViewModel) {
     if (state.showSettingsSheet) {
       SettingsSheet(
         preferences = state.preferences,
+        activeProviderName = state.activeForecast?.providerName,
         onTemperatureUnitChange = viewModel::setTemperatureUnit,
         onWindUnitChange = viewModel::setWindUnit,
         onPressureUnitChange = viewModel::setPressureUnit,

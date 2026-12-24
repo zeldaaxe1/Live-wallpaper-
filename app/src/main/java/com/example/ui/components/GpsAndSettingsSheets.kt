@@ -301,6 +301,7 @@ private fun TelemetryRow(
 @Composable
 fun SettingsSheet(
   preferences: UserPreferences,
+  activeProviderName: String? = null,
   onTemperatureUnitChange: (TemperatureUnit) -> Unit,
   onWindUnitChange: (WindUnit) -> Unit,
   onPressureUnitChange: (PressureUnit) -> Unit,
@@ -449,6 +450,56 @@ fun SettingsSheet(
           onCheckedChange = onWeatherAlertsChange,
           colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF1A1405), checkedTrackColor = SolarGold),
         )
+      }
+
+      HorizontalDivider(color = GlassDarkBorder)
+
+      // Read-only Forecast Source status
+      val configured = com.example.data.repository.WeatherRepository.isOpenWeatherConfigured()
+      val statusLabel = when {
+        activeProviderName == com.example.data.repository.WeatherRepository.PROVIDER_OPENWEATHER ->
+          "OpenWeatherMap active"
+        activeProviderName == com.example.data.repository.WeatherRepository.PROVIDER_OPEN_METEO_FALLBACK ->
+          "Open-Meteo fallback (OpenWeatherMap limit or error)"
+        configured ->
+          "OpenWeatherMap configured (Open-Meteo standby)"
+        else ->
+          "Open-Meteo active (OPENWEATHER_API_KEY not set)"
+      }
+      val statusDetail = if (configured) {
+        "Active location and wallpaper use OpenWeatherMap; saved cities stay on Open-Meteo."
+      } else {
+        "Add OPENWEATHER_API_KEY in AI Studio Secrets or GitHub Secrets to enable OpenWeatherMap."
+      }
+      val dotColor = when {
+        activeProviderName == com.example.data.repository.WeatherRepository.PROVIDER_OPENWEATHER -> LiveEmerald
+        configured -> SolarGold
+        else -> HorizonCyan
+      }
+
+      Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = Color(0x380A1426),
+        border = BorderStroke(1.dp, GlassDarkBorder),
+        modifier = Modifier.fillMaxWidth().testTag("weather_source_status_card"),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier = Modifier
+              .size(8.dp)
+              .clip(CircleShape)
+              .background(dotColor),
+          )
+          Spacer(Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text("FORECAST SOURCE", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+            Text(statusLabel, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(statusDetail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          }
+        }
       }
     }
   }

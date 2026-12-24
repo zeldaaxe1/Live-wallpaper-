@@ -250,6 +250,7 @@ data class ForecastBundle(
   val hourly: List<HourlyForecast>,
   val daily: List<DailyForecast>,
   val fetchedAtEpochMs: Long,
+  val providerName: String = "Open-Meteo",
 ) {
   val currentUvIndex: Double
     get() = hourly.minByOrNull { kotlin.math.abs(it.timeEpochSec - current.timeEpochSec) }?.uvIndex ?: 0.0
