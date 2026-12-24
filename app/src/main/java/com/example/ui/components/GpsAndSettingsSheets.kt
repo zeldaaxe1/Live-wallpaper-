@@ -306,6 +306,7 @@ fun SettingsSheet(
   onPressureUnitChange: (PressureUnit) -> Unit,
   onUse24HourChange: (Boolean) -> Unit,
   onHighAccuracyGpsChange: (Boolean) -> Unit,
+  onWeatherAlertsChange: (Boolean) -> Unit,
   onDismiss: () -> Unit,
 ) {
   ModalBottomSheet(
@@ -430,6 +431,23 @@ fun SettingsSheet(
           checked = preferences.highAccuracyGps,
           onCheckedChange = onHighAccuracyGpsChange,
           colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF1A1405), checkedTrackColor = LiveEmerald),
+        )
+      }
+
+      // Severe Weather & Rain Alerts
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Severe Weather & Rain Alerts", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+          Text("Notify on storms, incoming rain, high gusts & UV", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+        }
+        Switch(
+          checked = preferences.weatherAlertsEnabled,
+          onCheckedChange = onWeatherAlertsChange,
+          colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF1A1405), checkedTrackColor = SolarGold),
         )
       }
     }

@@ -460,6 +460,43 @@ fun LiveWallpaperSheet(
         checked = settings.subtleParallax,
         onCheckedChange = { checked -> onSettingsChange { it.copy(subtleParallax = checked) } },
       )
+      WallpaperToggleRow(
+        title = "Battery-Friendly Night & Idle Mode",
+        subtitle = "Lower frame rate at night and when idle to save battery",
+        checked = settings.batterySaverNightMode,
+        onCheckedChange = { checked -> onSettingsChange { it.copy(batterySaverNightMode = checked) } },
+      )
+      WallpaperToggleRow(
+        title = "Double-Tap to Refresh",
+        subtitle = "Double-tap empty wallpaper space to update weather & GPS",
+        checked = settings.doubleTapToRefresh,
+        onCheckedChange = { checked -> onSettingsChange { it.copy(doubleTapToRefresh = checked) } },
+      )
+
+      Text("AUTO-REFRESH INTERVAL", style = MaterialTheme.typography.labelSmall, color = TextTertiary)
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(listOf(5, 15, 30, 60)) { mins ->
+          val active = settings.refreshIntervalMinutes == mins
+          Surface(
+            onClick = { onSettingsChange { it.copy(refreshIntervalMinutes = mins) } },
+            shape = RoundedCornerShape(50),
+            color = if (active) LiveEmerald.copy(alpha = 0.22f) else Color(0x280A1426),
+            border = BorderStroke(1.dp, if (active) LiveEmerald else GlassDarkBorder),
+            modifier = Modifier.height(48.dp),
+          ) {
+            Box(
+              modifier = Modifier.padding(horizontal = 16.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = "${mins} min",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (active) LiveEmerald else TextSecondary,
+              )
+            }
+          }
+        }
+      }
 
       Spacer(Modifier.height(4.dp))
 

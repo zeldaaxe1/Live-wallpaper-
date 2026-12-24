@@ -3,6 +3,8 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.alerts.WeatherAlert
+import com.example.data.alerts.WeatherAlertHelper
 import com.example.data.location.GpsLocationTracker
 import com.example.data.preferences.SolisPreferencesStore
 import com.example.data.repository.WeatherRepository
@@ -65,6 +67,7 @@ data class SolisUiState(
   val showWallpaperSheet: Boolean = false,
   val wallpaperSettings: WallpaperSettings = WallpaperSettings(),
   val isWallpaperActive: Boolean = false,
+  val activeAlerts: List<WeatherAlert> = emptyList(),
 ) {
   val effectiveEpochSec: Long
     get() = scrubEpochSec ?: nowEpochSec
@@ -117,7 +120,8 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
   private fun startAutoWeatherRefresh() {
     viewModelScope.launch {
       while (true) {
-        delay(5L * 60L * 1000L)
+        val intervalMs = _uiState.value.wallpaperSettings.refreshIntervalMinutes.coerceIn(5, 60) * 60L * 1000L
+        delay(intervalMs)
         refreshGpsAndForecast(setAsActive = false)
       }
     }
@@ -402,12 +406,17 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
               state.gpsSummary
             }
             val isActive = state.activePlace?.id == place.id
+            val alerts = if (isActive) WeatherAlertHelper.evaluateAlerts(bundle) else state.activeAlerts
             if (isActive) {
               persistWallpaperSnapshot(place, bundle)
+              if (state.preferences.weatherAlertsEnabled) {
+                WeatherAlertHelper.notifyIfNeeded(getApplication(), bundle)
+              }
             }
             state.copy(
               activeForecast = if (isActive) bundle else state.activeForecast,
               activeSolarStatus = if (isActive) solar else state.activeSolarStatus,
+              activeAlerts = alerts,
               placeSummaries = updatedSummaries,
               gpsSummary = updatedGpsSummary,
               isLoadingForecast = false,
@@ -606,6 +615,17 @@ class SolisViewModel(application: Application) : AndroidViewModel(application) {
       if (_uiState.value.permissionStatus != GpsPermissionStatus.DENIED && _uiState.value.isLocationEnabled) {
         startLocationUpdates()
         lockGpsAndLoad(setAsActive = _uiState.value.activePlace?.isCurrentGps == true)
+      }
+    }
+  }
+
+  fun setWeatherAlertsEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      prefsStore.updatePreferences { it.copy(weatherAlertsEnabled = enabled) }
+      if (enabled) {
+        _uiState.value.activeForecast?.let { bundle ->
+          WeatherAlertHelper.notifyIfNeeded(getApplication(), bundle)
+        }
       }
     }
   }

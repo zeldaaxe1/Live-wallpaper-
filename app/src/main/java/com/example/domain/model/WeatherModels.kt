@@ -25,6 +25,7 @@ data class UserPreferences(
   val pressureUnit: PressureUnit = PressureUnit.HPA,
   val use24HourTime: Boolean = false,
   val highAccuracyGps: Boolean = true,
+  val weatherAlertsEnabled: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
@@ -36,6 +37,9 @@ data class WallpaperSettings(
   val subtleParallax: Boolean = true,
   val showHourlyStrip: Boolean = true,
   val showSolarBar: Boolean = true,
+  val batterySaverNightMode: Boolean = true,
+  val doubleTapToRefresh: Boolean = true,
+  val refreshIntervalMinutes: Int = 5,
 )
 
 @JsonClass(generateAdapter = true)

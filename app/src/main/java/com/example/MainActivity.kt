@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -54,6 +55,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.alerts.WeatherAlertHelper
 import com.example.domain.model.GpsPermissionStatus
 import com.example.domain.model.WeatherCategory
 import com.example.domain.solar.SolarPhase
@@ -115,6 +117,12 @@ fun SolisApp(viewModel: SolisViewModel) {
     val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
       results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
     viewModel.onPermissionResult(granted)
+  }
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    viewModel.setWeatherAlertsEnabled(granted)
   }
 
   fun requestGpsOrOpenSettings() {
@@ -322,6 +330,15 @@ fun SolisApp(viewModel: SolisViewModel) {
         onPressureUnitChange = viewModel::setPressureUnit,
         onUse24HourChange = viewModel::setUse24HourTime,
         onHighAccuracyGpsChange = viewModel::setHighAccuracyGps,
+        onWeatherAlertsChange = { enabled ->
+          if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !WeatherAlertHelper.hasNotificationPermission(context)
+          ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          } else {
+            viewModel.setWeatherAlertsEnabled(enabled)
+          }
+        },
         onDismiss = { viewModel.setShowSettingsSheet(false) },
       )
     }

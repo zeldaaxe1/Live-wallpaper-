@@ -36,6 +36,7 @@ class SolisPreferencesStore(private val context: Context) {
     val PRESSURE_UNIT = stringPreferencesKey("pressure_unit")
     val USE_24H = booleanPreferencesKey("use_24h")
     val HIGH_ACCURACY_GPS = booleanPreferencesKey("high_accuracy_gps")
+    val WEATHER_ALERTS = booleanPreferencesKey("weather_alerts_enabled")
     val SAVED_PLACES = stringPreferencesKey("saved_places_json")
     val SELECTED_PLACE_ID = stringPreferencesKey("selected_place_id")
     val WALLPAPER_SNAPSHOT = stringPreferencesKey("wallpaper_snapshot_json")
@@ -55,6 +56,7 @@ class SolisPreferencesStore(private val context: Context) {
         ?: PressureUnit.HPA,
       use24HourTime = prefs[Keys.USE_24H] ?: false,
       highAccuracyGps = prefs[Keys.HIGH_ACCURACY_GPS] ?: true,
+      weatherAlertsEnabled = prefs[Keys.WEATHER_ALERTS] ?: false,
     )
   }
 
@@ -95,6 +97,7 @@ class SolisPreferencesStore(private val context: Context) {
           ?: PressureUnit.HPA,
         use24HourTime = prefs[Keys.USE_24H] ?: false,
         highAccuracyGps = prefs[Keys.HIGH_ACCURACY_GPS] ?: true,
+        weatherAlertsEnabled = prefs[Keys.WEATHER_ALERTS] ?: false,
       )
       val next = transform(current)
       prefs[Keys.TEMP_UNIT] = next.temperatureUnit.name
@@ -102,6 +105,7 @@ class SolisPreferencesStore(private val context: Context) {
       prefs[Keys.PRESSURE_UNIT] = next.pressureUnit.name
       prefs[Keys.USE_24H] = next.use24HourTime
       prefs[Keys.HIGH_ACCURACY_GPS] = next.highAccuracyGps
+      prefs[Keys.WEATHER_ALERTS] = next.weatherAlertsEnabled
     }
   }
 

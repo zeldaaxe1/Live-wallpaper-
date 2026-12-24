@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
@@ -138,6 +139,37 @@ fun ForecastScreen(
             onActionClick = onRequestGpsPermission,
             onOpenPlaces = onOpenPlaces,
           )
+        }
+      }
+
+      // Active Severe Weather / Rain / UV Alerts
+      if (state.activeAlerts.isNotEmpty()) {
+        items(state.activeAlerts, key = { it.key }) { alert ->
+          val accent = when (alert.severity) {
+            com.example.data.alerts.AlertSeverity.SEVERE -> AlertCoral
+            com.example.data.alerts.AlertSeverity.WARNING -> SolarAmber
+            com.example.data.alerts.AlertSeverity.INFO -> SolarGold
+          }
+          GlassCard(
+            fillColor = accent.copy(alpha = 0.16f),
+            borderColor = accent.copy(alpha = 0.55f),
+            contentPadding = 14.dp,
+            modifier = Modifier.fillMaxWidth().testTag("weather_alert_banner"),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = alert.title,
+                tint = accent,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(alert.title, style = MaterialTheme.typography.titleSmall, color = accent)
+                Text(alert.message, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+              }
+            }
+          }
         }
       }
 

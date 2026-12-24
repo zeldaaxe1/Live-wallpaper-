@@ -12,9 +12,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.service.wallpaper.WallpaperService
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.data.alerts.WeatherAlertHelper
 import com.example.data.location.GpsLocationTracker
 import com.example.data.preferences.SolisPreferencesStore
 import com.example.data.repository.WeatherRepository
@@ -72,9 +75,47 @@ class SolisLiveWallpaperService : WallpaperService() {
     private var userPrefs: UserPreferences = UserPreferences()
 
     private var lastBgFetchMs = 0L
+    private var lastInteractionMs = System.currentTimeMillis()
+    private var lastDoubleTapMs = 0L
 
-    private val frameIntervalMs = 33L
-    private val refreshIntervalMs = 5L * 60L * 1000L
+    @Volatile
+    private var isFetchingNow = false
+
+    @Volatile
+    private var updatedBadgeUntilMs = 0L
+
+    @Volatile
+    private var lastRenderedIsNight = false
+
+    private val gestureDetector by lazy {
+      GestureDetector(
+        applicationContext,
+        object : GestureDetector.SimpleOnGestureListener() {
+          override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (wallpaperSettings.doubleTapToRefresh) {
+              val now = System.currentTimeMillis()
+              if (now - lastDoubleTapMs > 4_000L) {
+                lastDoubleTapMs = now
+                lastInteractionMs = now
+                maybeRefreshWeatherInBackground(force = true)
+                return true
+              }
+            }
+            return false
+          }
+        },
+      )
+    }
+
+    private fun currentFrameIntervalMs(): Long {
+      if (!wallpaperSettings.batterySaverNightMode) return 33L
+      val idle = System.currentTimeMillis() - lastInteractionMs > 12_000L
+      return when {
+        lastRenderedIsNight && idle -> 140L // ~7fps ultra-low power night idle
+        lastRenderedIsNight || idle -> 90L  // ~11fps eco mode
+        else -> 33L                         // ~30fps active daylight
+      }
+    }
 
     private val displayTypeface: Typeface by lazy {
       ResourcesCompat.getFont(applicationContext, R.font.outfit) ?: Typeface.DEFAULT
@@ -161,8 +202,8 @@ class SolisLiveWallpaperService : WallpaperService() {
       override fun run() {
         drawFrame()
         if (visible) {
-          maybeRefreshWeatherInBackground()
-          handler.postDelayed(this, frameIntervalMs)
+          maybeRefreshWeatherInBackground(force = false)
+          handler.postDelayed(this, currentFrameIntervalMs())
         }
       }
     }
@@ -170,6 +211,7 @@ class SolisLiveWallpaperService : WallpaperService() {
     override fun onCreate(surfaceHolder: SurfaceHolder?) {
       super.onCreate(surfaceHolder)
       setOffsetNotificationsEnabled(true)
+      setTouchEventsEnabled(true)
 
       serviceScope.launch {
         prefsStore.wallpaperSnapshotFlow.collectLatest { snap -> snapshot = snap }
@@ -180,6 +222,16 @@ class SolisLiveWallpaperService : WallpaperService() {
       serviceScope.launch {
         prefsStore.preferencesFlow.collectLatest { prefs -> userPrefs = prefs }
       }
+    }
+
+    override fun onTouchEvent(event: MotionEvent?) {
+      if (event != null) {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+          lastInteractionMs = System.currentTimeMillis()
+        }
+        gestureDetector.onTouchEvent(event)
+      }
+      super.onTouchEvent(event)
     }
 
     override fun onSurfaceChanged(holder: SurfaceHolder?, format: Int, width: Int, height: Int) {
@@ -205,8 +257,9 @@ class SolisLiveWallpaperService : WallpaperService() {
       this.visible = visible
       handler.removeCallbacks(drawRunnable)
       if (visible) {
+        lastInteractionMs = System.currentTimeMillis()
         handler.post(drawRunnable)
-        maybeRefreshWeatherInBackground()
+        maybeRefreshWeatherInBackground(force = false)
       }
     }
 
@@ -223,18 +276,22 @@ class SolisLiveWallpaperService : WallpaperService() {
       super.onDestroy()
     }
 
-    private fun maybeRefreshWeatherInBackground() {
+    private fun maybeRefreshWeatherInBackground(force: Boolean) {
+      if (isFetchingNow) return
       val now = System.currentTimeMillis()
       val currentSnap = snapshot
+      val refreshIntervalMs = wallpaperSettings.refreshIntervalMinutes.coerceIn(5, 60) * 60L * 1000L
       val snapAge = currentSnap?.let { now - it.updatedAtEpochMs } ?: Long.MAX_VALUE
       val missingForecast = currentSnap == null || currentSnap.hourlyPreview.isEmpty()
-      if (!missingForecast && snapAge < refreshIntervalMs) return
-      if (now - lastBgFetchMs < 60_000L && !missingForecast) return
-      if (now - lastBgFetchMs < 20_000L && missingForecast) return
+      if (!force && !missingForecast && snapAge < refreshIntervalMs) return
+      if (!force && now - lastBgFetchMs < 60_000L && !missingForecast) return
+      if (!force && now - lastBgFetchMs < 20_000L && missingForecast) return
 
       lastBgFetchMs = now
+      isFetchingNow = true
       serviceScope.launch {
-        val targetPlace: SavedPlace? = when {
+        try {
+          val targetPlace: SavedPlace? = when {
           (currentSnap == null || currentSnap.isCurrentGps) &&
             gpsTracker.checkPermissionStatus() != GpsPermissionStatus.DENIED &&
             gpsTracker.isLocationEnabled() -> {
@@ -291,6 +348,13 @@ class SolisLiveWallpaperService : WallpaperService() {
           )
           snapshot = updated
           prefsStore.saveWallpaperSnapshot(updated)
+          updatedBadgeUntilMs = System.currentTimeMillis() + 2_200L
+          if (userPrefs.weatherAlertsEnabled) {
+            WeatherAlertHelper.notifyIfNeeded(applicationContext, bundle)
+          }
+        }
+        } finally {
+          isFetchingNow = false
         }
       }
     }
@@ -354,6 +418,7 @@ class SolisLiveWallpaperService : WallpaperService() {
       }
 
       val isDaylight = nowEpochSec in sunrise until sunset
+      lastRenderedIsNight = !isDaylight
       val daylightProgress = if (daylightDur > 0L) ((nowEpochSec - sunrise).toFloat() / daylightDur).coerceIn(0f, 1f) else 0.5f
       val nightDur = (86_400L - daylightDur).coerceAtLeast(3600L)
       val nightProgress = when {
@@ -698,8 +763,24 @@ class SolisLiveWallpaperService : WallpaperService() {
       // Translucent frosted glass background & hairline border
       cardFillPaint.color = Color.argb(122, 8, 17, 36)
       canvas.drawRoundRect(cardLeft, cardTop, cardRight, cardBottom, corner, corner, cardFillPaint)
-      cardBorderPaint.color = Color.argb(54, 255, 255, 255)
+      val showRefreshPulse = isFetchingNow || System.currentTimeMillis() < updatedBadgeUntilMs
+      cardBorderPaint.color = when {
+        isFetchingNow -> Color.argb(160, 255, 200, 87)
+        System.currentTimeMillis() < updatedBadgeUntilMs -> Color.argb(145, 52, 211, 153)
+        else -> Color.argb(54, 255, 255, 255)
+      }
       canvas.drawRoundRect(cardLeft, cardTop, cardRight, cardBottom, corner, corner, cardBorderPaint)
+
+      // Brief status pill above the card during double-tap refresh
+      if (showRefreshPulse) {
+        val statusText = if (isFetchingNow) "REFRESHING…" else "UPDATED"
+        val statusColor = if (isFetchingNow) Color.rgb(255, 200, 87) else Color.rgb(52, 211, 153)
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.typeface = monoTypeface
+        textPaint.textSize = w * 0.023f
+        textPaint.color = statusColor
+        canvas.drawText(statusText, w / 2f, cardTop - w * 0.026f, textPaint)
+      }
 
       if (snap == null) {
         // Live fallback before first weather fetch completes
